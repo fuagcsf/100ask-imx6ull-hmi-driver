@@ -1,0 +1,127 @@
+# i.MX6ULL HMI 外设驱动
+
+100ask i.MX6ULL 14x14 开发板（Linux 4.9.88）上的 HMI 外设驱动和板级设备树。
+
+- GT911 电容触摸：I2C2 地址 0x5d，线程化中断，Input 多点触控协议 B
+- GPIO 按键：user1（GPIO5_IO01）、user2（GPIO4_IO14），workqueue 去抖，支持休眠唤醒
+- 串口：UART1 调试控制台、UART3 RS485（SP3485）、UART6
+- 7 寸 1024×600 RGB LCD（LCDIF）+ PWM1 背光
+
+## 仓库结构
+
+```
+device-tree/imx6ull-hmi.dts      板级设备树（基于内核 100ask_imx6ull-14x14.dts）
+drivers/touchscreen/gt9xx_hmi.c  GT911 触摸驱动
+drivers/input/gpio_keys_hmi.c    GPIO 按键驱动
+drivers/serial/imx_uart_dma.c    内核 imx.c 拷贝（DMA + RS485）
+scripts/build.sh                 zImage / dtbs 编译脚本
+scripts/flash.sh                 SD 卡烧写脚本
+```
+
+## 编译
+
+环境：100ask i.MX6ULL SDK，交叉编译器 `arm-buildroot-linux-gnueabihf-`（Buildroot 2020.02，gcc 7.5.0）。
+
+```sh
+export ARCH=arm
+export CROSS_COMPILE=arm-buildroot-linux-gnueabihf-
+export PATH=$PATH:/home/book/100ask_imx6ull-sdk/ToolChain/arm-buildroot-linux-gnueabihf_sdk-buildroot/bin
+export K=/home/book/100ask_imx6ull-sdk/Linux-4.9.88
+```
+
+### 设备树
+
+```sh
+cp device-tree/imx6ull-hmi.dts $K/arch/arm/boot/dts/
+```
+
+在 `$K/arch/arm/boot/dts/Makefile` 的 `dtb-$(CONFIG_SOC_IMX6UL)` 列表里加一行（放在 `100ask_myir_imx6ull_mini.dtb \` 后面，Tab 开头、行尾反斜杠）：
+
+```
+	imx6ull-hmi.dtb \
+```
+
+不要追加到文件末尾——末尾的 `always := $(dtb-y)` 在追加行之前已经展开，不会编到。
+
+```sh
+make -j$(nproc) dtbs
+# 只编这一个：make arch/arm/boot/dts/imx6ull-hmi.dtb
+```
+
+产物是 `arch/arm/boot/dts/imx6ull-hmi.dtb`。
+
+### 驱动
+
+```sh
+cp drivers/touchscreen/gt9xx_hmi.c $K/drivers/input/touchscreen/gt9xx/
+cp drivers/input/gpio_keys_hmi.c   $K/drivers/input/keyboard/
+cp drivers/serial/imx_uart_dma.c   $K/drivers/tty/serial/
+```
+
+Kconfig 增加：
+
+```
+# drivers/input/touchscreen/gt9xx/Kconfig
+config TOUCHSCREEN_GT9XX_HMI
+	tristate "Goodix GT9xx touchscreen"
+	depends on I2C && OF
+
+# drivers/input/keyboard/Kconfig
+config KEYBOARD_GPIO_HMI
+	tristate "HMI GPIO keys"
+	depends on OF && GPIOLIB
+	select INPUT
+```
+
+Makefile 增加 / 修改：
+
+```
+# drivers/input/touchscreen/gt9xx/Makefile
+obj-$(CONFIG_TOUCHSCREEN_GT9XX_HMI) += gt9xx_hmi.o
+
+# drivers/input/keyboard/Makefile
+obj-$(CONFIG_KEYBOARD_GPIO_HMI) += gpio_keys_hmi.o
+
+# drivers/tty/serial/Makefile
+obj-$(CONFIG_SERIAL_IMX) += imx_uart_dma.o
+```
+
+`make menuconfig` 里打开 `TOUCHSCREEN_GT9XX_HMI`、`KEYBOARD_GPIO_HMI`，关闭原厂 `TOUCHSCREEN_GT9XX`、`KEYBOARD_GPIO`（compatible 相同，不能同时启用）；`SERIAL_IMX` / `SERIAL_IMX_CONSOLE` 保持打开。
+
+```sh
+make -j$(nproc) zImage
+```
+
+也可以直接跑 `scripts/build.sh`（zImage + dtbs 一起编）。
+
+## 烧写
+
+boot 分区放新的 `zImage`（先备份原文件）和 `imx6ull-hmi.dtb`，U-Boot 中：
+
+```
+setenv fdt_file imx6ull-hmi.dtb
+saveenv
+reset
+```
+
+## 验证
+
+```sh
+cat /proc/device-tree/model
+dmesg | grep -iE 'gt9xx|gpio-keys|ttymxc'
+cat /proc/bus/input/devices
+```
+
+`event1` = hmi-gpio-keys，`event2` = gt9xx_hmi；`ttymxc0` / `ttymxc2` / `ttymxc5` = UART1 / UART3 / UART6。
+
+已实测：单指/双指触摸、点击 Qt 界面、KEY_1/KEY_2、长按、去抖、休眠唤醒（USER2）、背光 0~8 级、调试串口、报点率 146.9 Hz（10 s 连续滑动）。
+
+未实测：RS485、24h 老化、ESD、CPU 占用基线对比。
+
+## 说明
+
+- `gt9xx_hmi.c`、`gpio_keys_hmi.c` 是按原厂驱动思路重写的精简版，不含 cfg 下发、ESD、固件升级、手势、sysfs 禁用键等特性。
+- `imx_uart_dma.c` 就是内核 `drivers/tty/serial/imx.c` 原文，没有改动。
+- 只在 100ask i.MX6ULL 14x14 + Linux 4.9.88 上验证过。
+
+GPL-2.0，见 LICENSE。

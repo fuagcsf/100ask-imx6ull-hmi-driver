@@ -1,0 +1,36 @@
+# --- Linux kernel build artifacts (if the kernel is built in-tree) ---
+*.o
+*.ko
+*.mod.c
+*.mod.o
+*.symvers
+*.order
+.*.cmd
+*.cmd
+*.d
+*.dtb
+*.dtbo
+*.dts.tmp
+.tmp_versions/
+.tmp_*
+vmlinux
+vmlinux.o
+System.map
+zImage
+uImage
+modules.order
+Module.symvers
+
+# --- misc build output ---
+*.log
+build/
+out/
+
+# --- editors / OS ---
+.vscode/
+.idea/
+*.swp
+*~
+.DS_Store
+Thumbs.db
+Desktop.ini
