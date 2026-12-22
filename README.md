@@ -14,8 +14,6 @@ device-tree/imx6ull-hmi.dts      板级设备树（基于内核 100ask_imx6ull-1
 drivers/touchscreen/gt9xx_hmi.c  GT911 触摸驱动
 drivers/input/gpio_keys_hmi.c    GPIO 按键驱动
 drivers/serial/imx_uart_dma.c    内核 imx.c 拷贝（DMA + RS485）
-scripts/build.sh                 zImage / dtbs 编译脚本
-scripts/flash.sh                 SD 卡烧写脚本
 ```
 
 ## 编译
@@ -91,8 +89,6 @@ obj-$(CONFIG_SERIAL_IMX) += imx_uart_dma.o
 ```sh
 make -j$(nproc) zImage
 ```
-
-也可以直接跑 `scripts/build.sh`（zImage + dtbs 一起编）。
 
 ## 烧写
 
