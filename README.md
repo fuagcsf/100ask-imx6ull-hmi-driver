@@ -110,9 +110,22 @@ cat /proc/bus/input/devices
 
 `event1` = hmi-gpio-keys，`event2` = gt9xx_hmi；`ttymxc0` / `ttymxc2` / `ttymxc5` = UART1 / UART3 / UART6。
 
-已实测：单指/双指触摸、点击 Qt 界面、KEY_1/KEY_2、长按、去抖、休眠唤醒（USER2）、背光 0~8 级、调试串口、报点率 146.9 Hz（10 s 连续滑动）。
+已实测：单指/双指触摸、点击 Qt 界面、KEY_1/KEY_2、长按、去抖、休眠唤醒（USER2）、背光 0~8 级、调试串口、报点率 146.9 Hz（10 s 连续滑动）、24h 连续老化（S-01，见下）。
 
-未实测：RS485、24h 老化、ESD、CPU 占用基线对比。
+未实测：RS485、ESD、CPU 占用基线对比。
+
+### 24h 连续老化（S-01）
+
+2026-12-22 20:38 ～ 2026-12-23 20:41 在 100ask i.MX6ULL 板上运行 `tests/soak_24h.sh`（每 60s 采样，日志 `/root/hmi_soak.log`）：
+
+| 项目 | 数据 |
+|------|------|
+| 启动基线 | uptime=552s，gt9xx 中断=907，oops=0 |
+| 最后周期记录 | elapsed=86395s，uptime=86947s（86947−552=86395，期间无重启） |
+| 结束状态 | gt9xx_irq=7392，MemFree≈301.8MB，load≈0，oops=0 |
+| 结论 | 两实例均跑满 86400s 并打印 `=== DONE ===`，24h 无 oops/panic |
+
+说明：本次是持续通电 + 正常触摸/按键操作 + 用户态每分钟监测；未接 RS485，未做自动输入压力注入；板上两个脚本实例（PID 540/570）同时写同一日志、日志行交错。板端 RTC 未设置，日志日期显示 1970，判读以 uptime/elapsed 为准。
 
 ## 说明
 
