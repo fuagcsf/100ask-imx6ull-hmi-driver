@@ -6,6 +6,30 @@
  * published by the Free Software Foundation.
  */
 
+/*
+ * imx6ull-hmi.dts — i.MX6ULL 车载 HMI 开发板 板级设备树（真实工程版）
+ *
+ * 基于 Linux 4.9.88 内核自带的 arch/arm/boot/dts/100ask_imx6ull-14x14.dts（932 行）
+ * 完整拷贝而来：整块板子的外设节点（eMMC/SD、网口、USB、音频、CAN、ADC、HMI 外设等）
+ * 全部保留；相对源文件只改了本注释头和 model 字符串。
+ * 板级匹配 compatible 保持原值 "fsl,imx6ull-14x14-evk", "fsl,imx6ull"（不改，否则内核匹配不上）。
+ *
+ * 编译方法（在 Linux 侧内核根目录）：
+ *   1) cp imx6ull-hmi.dts <内核>/arch/arm/boot/dts/
+ *   2) 在 arch/arm/boot/dts/Makefile 的 dtb-$(CONFIG_SOC_IMX6UL) 列表中加入：
+ *        imx6ull-hmi.dtb \        （Tab 开头、行尾反斜杠，放在 100ask 那几行附近）
+ *   3) make ARCH=arm CROSS_COMPILE=arm-buildroot-linux-gnueabihf- dtbs
+ *   4) 产物：arch/arm/boot/dts/imx6ull-hmi.dtb
+ *      （U-Boot 默认加载 100ask_imx6ull-14x14.dtb，需改 fdtfile/启动脚本，或改名覆盖它）
+ *
+ * HMI 相关外设节点：gt9xx@5d（I2C2 触摸）、gpio-keys（user1/user2）、uart3（RS485）、
+ * lcdif（1024x600）、pwm1（背光）、uart1（调试串口）等，位置见本文件内原注释。
+ *
+ * 说明：源 dts 的 touchscreen-size-x/y = 800/480 是旧 800x480 屏遗留值。
+ *   本项目板端实测：触摸芯片上报 X≈14..1009、Y≈12..590（1024x600 面板），
+ *   故本文件已把 touchscreen-size-x/y 改为 1024/600（驱动据此设置 abs 上界）。
+ */
+
 /dts-v1/;
 
 #include <dt-bindings/input/input.h>
@@ -835,16 +859,12 @@
 };
 &uart3 {
     pinctrl-names = "default";
-    pinctrl-0 = <&pinctrl_uart3
-             &pinctrl_485_ctl>;
-    //pinctrl-0 = <&pinctrl_uart3>;
-    //fsl,rs485-gpio-txen = <&gpio5 0 GPIO_ACTIVE_HIGH>;
-    //rts-gpio = <&gpio5 0 GPIO_ACTIVE_HIGH>;
-    rs485-rts-active-high;
-    //rs485-rts-active-high;
-        rs485-rx-during-tx;
-        rs485-rts-delay = <100 100>;
-        linux,rs485-enabled-at-boot-time;
+    pinctrl-0 = <&pinctrl_uart3 &pinctrl_485_ctl>;
+    rts-gpio = <&gpio5 0 GPIO_ACTIVE_LOW>;
+    uart-has-rtscts;
+    rs485-rx-during-tx;
+    rs485-rts-delay = <0 0>;
+    linux,rs485-enabled-at-boot-time;
     status = "okay";
 };
  

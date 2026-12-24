@@ -1,4 +1,37 @@
 /*
+ * imx_uart_dma.c — 车载 HMI 串口驱动（i.MX6ULL UART：DMA 收发 + RS485 半双工）
+ *
+ * 目标内核：Linux 4.9.88（arch/arm，i.MX6ULL 100ask 评估板）
+ * 设备树  ：D:\HMI\device-tree\imx6ull-hmi.dts → &uart3 { linux,rs485-enabled-at-boot-time; ... }
+ *
+ * 本文件 = Linux 4.9.88 内核源码 drivers/tty/serial/imx.c 的完整实现（2425 行），
+ * 在文件头补充 HMI 说明，并增加一处 HMI 修改：解析设备树
+ * "linux,rs485-enabled-at-boot-time" 属性，使 RS485 开机自动使能
+ * （4.9.88 的 imx.c probe 不解析该属性，只有 atmel/lpuart/omap 有）。
+ * i.MX6ULL 的 UART 驱动本身内置了 DMA 与 RS485 支持：
+ *   - DMA 接收：IMX_RXBD_NUM(20) 个环形缓冲区，dmaengine_prep_dma_cyclic()
+ *               （start_rx_dma : imx.c:1083，dma_rx_callback : imx.c:1047）
+ *   - DMA 发送：dmaengine_prep_slave_sg()（dma_tx_work : imx.c:540）
+ *   - DMA 初始化：dma_request_slave_channel("rx"/"tx")（imx_uart_dma_init : imx.c:1137）
+ *   - RS485：port.rs485_config = imx_rs485_config（imx.c:1755 / imx.c:2149），
+ *            通过 UCR2 的 RTS 位控制 SP3485 的 DE/RE 方向
+ *   - 中断入口：imx_int : imx.c:805；超时看门狗：imx_timeout : imx.c:1023
+ *
+ * 内核树集成（与原 imx.c 二者只能选其一，否则 ttymxc 会重复注册）：
+ *   A) 直接使用内核自带的 drivers/tty/serial/imx.c —— 什么都不用改；
+ *   B) 用本文件替换 imx.c：
+ *        cp imx_uart_dma.c  <内核>/drivers/tty/serial/imx.c
+ *   C) 或改名为 imx_uart_dma.c 放入 drivers/tty/serial/，并把该目录 Makefile
+ *      的 obj-$(CONFIG_SERIAL_IMX) += imx.o 改成
+ *        obj-$(CONFIG_SERIAL_IMX) += imx_uart_dma.o
+ *      （drivers/tty/serial/Kconfig 的 SERIAL_IMX 保持不变）
+ *
+ * 编译依赖：CONFIG_SERIAL_IMX(=y/m)、CONFIG_SERIAL_IMX_CONSOLE、CONFIG_SERIAL_CORE、
+ *          CONFIG_DMA_ENGINE、CONFIG_IMX_SDMA、CONFIG_SERIAL_MCTRL_GPIO、
+ *          CONFIG_OF、CONFIG_RS485（串口核心自带的 RS485 支持）
+ * 需要 include 同目录的 "serial_mctrl_gpio.h"（drivers/tty/serial/serial_mctrl_gpio.h）
+ */
+/*
  * Driver for Motorola/Freescale IMX serial ports
  *
  * Based on drivers/char/serial.c, by Linus Torvalds, Theodore Ts'o.
@@ -2149,6 +2182,9 @@ static int serial_imx_probe(struct platform_device *pdev)
 	sport->port.rs485_config = imx_rs485_config;
 	sport->port.rs485.flags =
 		SER_RS485_RTS_ON_SEND | SER_RS485_RX_DURING_TX;
+	if (of_property_read_bool(pdev->dev.of_node,
+				  "linux,rs485-enabled-at-boot-time"))
+		sport->port.rs485.flags |= SER_RS485_ENABLED;
 	sport->port.flags = UPF_BOOT_AUTOCONF;
 	init_timer(&sport->timer);
 	sport->timer.function = imx_timeout;
