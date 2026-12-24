@@ -110,9 +110,9 @@ cat /proc/bus/input/devices
 
 `event1` = hmi-gpio-keys，`event2` = gt9xx_hmi；`ttymxc0` / `ttymxc2` / `ttymxc5` = UART1 / UART3 / UART6。
 
-已实测：单指/双指触摸、点击 Qt 界面、KEY_1/KEY_2、长按、去抖、休眠唤醒（USER2）、背光 0~8 级、调试串口、报点率 146.9 Hz（10 s 连续滑动）、24h 连续老化（S-01，见下）、RS485 115200 双向短报文（U-02/U-03，见下）。
+已实测：单指/双指触摸、点击 Qt 界面、KEY_1/KEY_2、长按、去抖、休眠唤醒（USER2）、背光 0~8 级、调试串口、报点率 146.9 Hz（10 s 连续滑动）、24h 连续老化（S-01，见下）、RS485 115200/460800 双向短报文（U-02/U-03，见下）。
 
-未实测：RS485 高速率（921600/1500000）/大批量、ESD、CPU 占用基线对比。
+未实测：RS485 1500000 / 长报文 / 大批量、ESD、CPU 占用基线对比；921600 仅板→PC 正常、PC→板乱码（PC 端适配器限制，见下）。
 
 ### 24h 连续老化（S-01）
 
@@ -127,12 +127,12 @@ cat /proc/bus/input/devices
 
 说明：本次是持续通电 + 正常触摸/按键操作 + 用户态每分钟监测；未接 RS485，未做自动输入压力注入；板上两个脚本实例（PID 540/570）同时写同一日志、日志行交错。板端 RTC 未设置，日志日期显示 1970，判读以 uptime/elapsed 为准。
 
-### RS485（U-02/U-03，2026-12-24）
+### RS485（U-02/U-03/U-05，2026-12-24）
 
 - 4.9.88 的 imx.c 不解析 `rs485-*`，且缺 `uart-has-rtscts` 会被 `imx_rs485_config()` 清 `SER_RS485_ENABLED`（原配置 `TIOCGRS485` 读回 `flags=0x12 ENABLED=0`）。
 - 修正：`&uart3` 加 `rts-gpio = <&gpio5 0 GPIO_ACTIVE_LOW>;`、`uart-has-rtscts;`、`rs485-rts-delay = <0 0>;`，删除 `rs485-rts-active-high`；`imx_uart_dma.c` probe 中读 `linux,rs485-enabled-at-boot-time` 置 `SER_RS485_ENABLED`（`imx_uart_dma.c:2185-2187`）。
-- 实测：115200 8N1，板 `/dev/ttymxc2` ↔ PC 端 USB-RS485 + COMDBG v1.1。板→PC 正常；PC→板需先 `stty -F /dev/ttymxc2 115200 raw -echo -crtscts`，因为默认 tty canonical 行缓冲要等换行，而 COMDBG 的 String 发送不自动补 `\n`（不是驱动问题）。
-- 未测：高波特率（921600/1500000）、大批量/DMA CPU 占用、连续方向切换压力。
+- 实测：115200 与 460800 8N1 短报文双向通过（U-02/U-03 ✅）。板 `/dev/ttymxc2` ↔ PC 端 USB-RS485 + COMDBG v1.1；PC→板需先 `stty -F /dev/ttymxc2 460800 raw -echo -crtscts`，因为默认 tty canonical 行缓冲要等换行，而 COMDBG 的 String 发送不自动补 `\n`（不是驱动问题）。
+- 921600 对照：板→PC 正常，PC→板乱码（Hex/0x55 前导无效、空闲无噪声）。临时把 `&uart3` 设 `dma-names = "", "tx";` 关闭 RX DMA 走 PIO 后仍复现且无 DMA 报错 → 排除 RX DMA，判定为 PC 端 USB-RS485 转换器在 921600 下的发送限制；诊断后 dts 已还原。1500000、长报文、大批量/DMA CPU 占用、连续方向切换压力未测。
 
 ## 说明
 
