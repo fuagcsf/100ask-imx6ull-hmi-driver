@@ -5,13 +5,25 @@
  * 设备树  ：D:\HMI\device-tree\imx6ull-hmi.dts → &uart3 { linux,rs485-enabled-at-boot-time; ... }
  *
  * 本文件 = Linux 4.9.88 内核源码 drivers/tty/serial/imx.c 的完整实现（2425 行），
- * 在文件头补充 HMI 说明，并增加一处 HMI 修改：解析设备树
- * "linux,rs485-enabled-at-boot-time" 属性，使 RS485 开机自动使能
- * （4.9.88 的 imx.c probe 不解析该属性，只有 atmel/lpuart/omap 有）。
+ * 在文件头补充 HMI 说明，并增加三处 HMI 修改：
+ *   1) 解析设备树 "linux,rs485-enabled-at-boot-time" 属性，使 RS485 开机自动使能
+ *      （4.9.88 的 imx.c probe 不解析该属性，只有 atmel/lpuart/omap 有）；
+ *   2) imx_transmit_buffer() 的 DMA 分支末尾补 return，修复 RS485 半双工模式下
+ *      TXDC 中断经 imx_txint() 走进该函数时落回 PIO 循环、与 DMA 重复发送同一段
+ *      xmit 环形缓冲导致 tail 越过 head、数据重复/损坏的问题。
+ *   3) 按上游 186654149264（"serial: imx: Fix handling of TC irq in combination
+ *      with DMA"）修正 UCR4_TCEN：DMA 传输期间不使能 TX-complete 中断，等
+ *      dma_tx_callback 在 RS485 模式下发完最后一块再重新打开，由 TC 中断调用
+ *      imx_stop_tx() 释放/切换 RS485 方向。
+ *   4) 按上游 v4.14.200 的 TX DMA 实现，把原来经 workqueue（dma_tx_work /
+ *      DMA_TX_IS_WORKING）异步启动 TX DMA 的旧流程，改为在 imx_transmit_buffer()/
+ *      imx_start_tx()/dma_tx_callback() 中同步调用 imx_dma_tx()：不再有 worker
+ *      调度竞态；dma_tx_callback 里清 UCR1_TDMAEN、直接发下一块或置 TCEN；
+ *      dma_map_sg() 的返回值用于 dmaengine_prep_slave_sg() 的 nents。
  * i.MX6ULL 的 UART 驱动本身内置了 DMA 与 RS485 支持：
  *   - DMA 接收：IMX_RXBD_NUM(20) 个环形缓冲区，dmaengine_prep_dma_cyclic()
  *               （start_rx_dma : imx.c:1083，dma_rx_callback : imx.c:1047）
- *   - DMA 发送：dmaengine_prep_slave_sg()（dma_tx_work : imx.c:540）
+ *   - DMA 发送：dmaengine_prep_slave_sg()（imx.c:540 dma_tx_work → v4.14.200 imx_dma_tx）
  *   - DMA 初始化：dma_request_slave_channel("rx"/"tx")（imx_uart_dma_init : imx.c:1137）
  *   - RS485：port.rs485_config = imx_rs485_config（imx.c:1755 / imx.c:2149），
  *            通过 UCR2 的 RTS 位控制 SP3485 的 DE/RE 方向
@@ -482,6 +494,8 @@ static void imx_enable_ms(struct uart_port *port)
 	mctrl_gpio_enable_ms(sport->gpios);
 }
 
+static void imx_dma_tx(struct imx_port *sport);
+
 static inline void imx_transmit_buffer(struct imx_port *sport)
 {
 	struct circ_buf *xmit = &sport->port.state->xmit;
@@ -512,9 +526,12 @@ static inline void imx_transmit_buffer(struct imx_port *sport)
 			writel(temp, sport->port.membase + UCR1);
 		} else {
 			writel(temp, sport->port.membase + UCR1);
-			schedule_work(&sport->tsk_dma_tx);
+			imx_dma_tx(sport);
 		}
 	}
+
+	if (sport->dma_is_txing)
+		return;
 
 	while (!uart_circ_empty(xmit) &&
 	       !(readl(sport->port.membase + uts_reg(sport)) & UTS_TXFULL)) {
@@ -538,99 +555,103 @@ static void dma_tx_callback(void *data)
 	struct scatterlist *sgl = &sport->tx_sgl[0];
 	struct circ_buf *xmit = &sport->port.state->xmit;
 	unsigned long flags;
+	unsigned long temp;
 
-	/* update the stat */
 	spin_lock_irqsave(&sport->port.lock, flags);
 	/* user call .flush() before the code slice coming */
 	if (!sport->dma_is_txing) {
 		spin_unlock_irqrestore(&sport->port.lock, flags);
 		return;
 	}
-	sport->dma_is_txing = 0;
-
-	xmit->tail = (xmit->tail + sport->tx_bytes) & (UART_XMIT_SIZE - 1);
-	sport->port.icount.tx += sport->tx_bytes;
-	spin_unlock_irqrestore(&sport->port.lock, flags);
 
 	dma_unmap_sg(sport->port.dev, sgl, sport->dma_tx_nents, DMA_TO_DEVICE);
 
+	temp = readl(sport->port.membase + UCR1);
+	temp &= ~UCR1_TDMAEN;
+	writel(temp, sport->port.membase + UCR1);
+
+	/* update the stat */
+	xmit->tail = (xmit->tail + sport->tx_bytes) & (UART_XMIT_SIZE - 1);
+	sport->port.icount.tx += sport->tx_bytes;
+
 	dev_dbg(sport->port.dev, "we finish the TX DMA.\n");
 
-	clear_bit(DMA_TX_IS_WORKING, &sport->flags);
-	smp_mb__after_atomic();
-	uart_write_wakeup(&sport->port);
+	sport->dma_is_txing = 0;
+
+	if (uart_circ_chars_pending(xmit) < WAKEUP_CHARS)
+		uart_write_wakeup(&sport->port);
 
 	if (!uart_circ_empty(xmit) && !uart_tx_stopped(&sport->port))
-		schedule_work(&sport->tsk_dma_tx);
-
-	if (waitqueue_active(&sport->dma_wait)) {
-		wake_up(&sport->dma_wait);
-		dev_dbg(sport->port.dev, "exit in %s.\n", __func__);
-		return;
+		imx_dma_tx(sport);
+	else if (sport->port.rs485.flags & SER_RS485_ENABLED) {
+		temp = readl(sport->port.membase + UCR4);
+		temp |= UCR4_TCEN;
+		writel(temp, sport->port.membase + UCR4);
 	}
+
+	spin_unlock_irqrestore(&sport->port.lock, flags);
+
+	if (waitqueue_active(&sport->dma_wait))
+		wake_up(&sport->dma_wait);
 }
 
-static void dma_tx_work(struct work_struct *w)
+static void imx_dma_tx(struct imx_port *sport)
 {
-	struct imx_port *sport = container_of(w, struct imx_port, tsk_dma_tx);
 	struct circ_buf *xmit = &sport->port.state->xmit;
 	struct scatterlist *sgl = sport->tx_sgl;
 	struct dma_async_tx_descriptor *desc;
 	struct dma_chan	*chan = sport->dma_chan_tx;
 	struct device *dev = sport->port.dev;
-	unsigned long flags;
 	unsigned long temp;
 	int ret;
 
-	if (test_and_set_bit(DMA_TX_IS_WORKING, &sport->flags))
+	if (sport->dma_is_txing)
 		return;
 
-	spin_lock_irqsave(&sport->port.lock, flags);
+	temp = readl(sport->port.membase + UCR4);
+	temp &= ~UCR4_TCEN;
+	writel(temp, sport->port.membase + UCR4);
+
 	sport->tx_bytes = uart_circ_chars_pending(xmit);
 
-	if (sport->tx_bytes > 0) {
-		if (xmit->tail > xmit->head && xmit->head > 0) {
-			sport->dma_tx_nents = 2;
-			sg_init_table(sgl, 2);
-			sg_set_buf(sgl, xmit->buf + xmit->tail,
-					UART_XMIT_SIZE - xmit->tail);
-			sg_set_buf(sgl + 1, xmit->buf, xmit->head);
-		} else {
-			sport->dma_tx_nents = 1;
-			sg_init_one(sgl, xmit->buf + xmit->tail, sport->tx_bytes);
-		}
-		spin_unlock_irqrestore(&sport->port.lock, flags);
+	if (xmit->tail < xmit->head || xmit->head == 0) {
+		sport->dma_tx_nents = 1;
+		sg_init_one(sgl, xmit->buf + xmit->tail, sport->tx_bytes);
+	} else {
+		sport->dma_tx_nents = 2;
+		sg_init_table(sgl, 2);
+		sg_set_buf(sgl, xmit->buf + xmit->tail,
+				UART_XMIT_SIZE - xmit->tail);
+		sg_set_buf(sgl + 1, xmit->buf, xmit->head);
+	}
 
-		ret = dma_map_sg(dev, sgl, sport->dma_tx_nents, DMA_TO_DEVICE);
-		if (ret == 0) {
-			dev_err(dev, "DMA mapping error for TX.\n");
-			goto err_out;
-		}
-		desc = dmaengine_prep_slave_sg(chan, sgl, sport->dma_tx_nents,
-						DMA_MEM_TO_DEV, DMA_PREP_INTERRUPT);
-		if (!desc) {
-			dev_err(dev, "We cannot prepare for the TX slave dma!\n");
-			goto err_out;
-		}
-		desc->callback = dma_tx_callback;
-		desc->callback_param = sport;
-
-		dev_dbg(dev, "TX: prepare to send %lu bytes by DMA.\n",
-				uart_circ_chars_pending(xmit));
-		/* fire it */
-		sport->dma_is_txing = 1;
-		dmaengine_submit(desc);
-		dma_async_issue_pending(chan);
-
-		temp = readl(sport->port.membase + UCR1);
-		temp |= UCR1_TDMAEN;
-		writel(temp, sport->port.membase + UCR1);
+	ret = dma_map_sg(dev, sgl, sport->dma_tx_nents, DMA_TO_DEVICE);
+	if (ret == 0) {
+		dev_err(dev, "DMA mapping error for TX.\n");
 		return;
 	}
-	spin_unlock_irqrestore(&sport->port.lock, flags);
-err_out:
-	clear_bit(DMA_TX_IS_WORKING, &sport->flags);
-	smp_mb__after_atomic();
+	desc = dmaengine_prep_slave_sg(chan, sgl, ret,
+					DMA_MEM_TO_DEV, DMA_PREP_INTERRUPT);
+	if (!desc) {
+		dma_unmap_sg(dev, sgl, sport->dma_tx_nents,
+			     DMA_TO_DEVICE);
+		dev_err(dev, "We cannot prepare for the TX slave dma!\n");
+		return;
+	}
+	desc->callback = dma_tx_callback;
+	desc->callback_param = sport;
+
+	dev_dbg(dev, "TX: prepare to send %lu bytes by DMA.\n",
+			uart_circ_chars_pending(xmit));
+
+	temp = readl(sport->port.membase + UCR1);
+	temp |= UCR1_TDMAEN;
+	writel(temp, sport->port.membase + UCR1);
+
+	/* fire it */
+	sport->dma_is_txing = 1;
+	dmaengine_submit(desc);
+	dma_async_issue_pending(chan);
 }
 
 /*
@@ -651,10 +672,17 @@ static void imx_start_tx(struct uart_port *port)
 			temp &= ~UCR2_RXEN;
 		writel(temp, port->membase + UCR2);
 
-		/* enable transmitter and shifter empty irq */
-		temp = readl(port->membase + UCR4);
-		temp |= UCR4_TCEN;
-		writel(temp, port->membase + UCR4);
+		/*
+		 * HMI fix (upstream 186654149264): enable the TX-complete irq
+		 * only if DMA is off. In the DMA case this is done in the TX
+		 * callback; enabling it here causes an IRQ storm on this SoC
+		 * and corrupts/duplicates RS485 data.
+		 */
+		if (!sport->dma_is_enabled) {
+			temp = readl(port->membase + UCR4);
+			temp |= UCR4_TCEN;
+			writel(temp, port->membase + UCR4);
+		}
 	}
 
 	if (!sport->dma_is_enabled) {
@@ -675,7 +703,7 @@ static void imx_start_tx(struct uart_port *port)
 
 		if (!uart_circ_empty(&port->state->xmit) &&
 		    !uart_tx_stopped(port))
-			schedule_work(&sport->tsk_dma_tx);
+			imx_dma_tx(sport);
 		return;
 	}
 }
@@ -1329,9 +1357,6 @@ static int imx_startup(struct uart_port *port)
 		&& !sport->dma_is_inited)
 		imx_uart_dma_init(sport);
 
-	if (sport->dma_is_inited)
-		INIT_WORK(&sport->tsk_dma_tx, dma_tx_work);
-
 	spin_lock_irqsave(&sport->port.lock, flags);
 
 	/*
@@ -1414,8 +1439,6 @@ static void imx_shutdown(struct uart_port *port)
 			dmaengine_terminate_all(sport->dma_chan_rx);
 		}
 
-		cancel_work_sync(&sport->tsk_dma_tx);
-
 		spin_lock_irqsave(&sport->port.lock, flags);
 		imx_stop_tx(port);
 		imx_stop_rx(port);
@@ -1471,8 +1494,6 @@ static void imx_flush_buffer(struct uart_port *port)
 		temp &= ~UCR1_TDMAEN;
 		writel(temp, sport->port.membase + UCR1);
 		sport->dma_is_txing = 0;
-		clear_bit(DMA_TX_IS_WORKING, &sport->flags);
-		smp_mb__after_atomic();
 	}
 
 	/*
