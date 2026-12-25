@@ -110,7 +110,48 @@ cat /proc/bus/input/devices
 
 `event1` = hmi-gpio-keys，`event2` = gt9xx_hmi；`ttymxc0` / `ttymxc2` / `ttymxc5` = UART1 / UART3 / UART6。
 
-已实测：单指/双指触摸、点击 Qt 界面、KEY_1/KEY_2、长按、去抖、休眠唤醒（USER2）、背光 0~8 级、调试串口、报点率 146.9 Hz（10 s 连续滑动）、24h 连续老化（S-01，见下）、RS485 115200/460800 双向短报文（U-02/U-03）、U-04 100 轮方向切换、U-05 460800 4 KB 长报文双向、U-06 1 MiB 双向 DMA 收发与 CPU 实测（见下）。
+### 测试结果汇总（2026-12-25）
+
+| 用例 | 结果 | 实测要点 |
+|------|------|----------|
+| T-01 单点点击/滑动 | ✅ 通过 | 单指水平滑 X 319→440；四向滑 X 14→1009、Y 12→590，方向/量程正确（1024×600 全屏量程） |
+| T-02 多点触控（双指） | ✅ 通过 | `ABS_MT_SLOT` 0/1 两槽位、两个 tracking id；两路 X 169→204 与 692→687 独立变化 |
+| T-03 滑动 | ✅ 通过 | 连续滑动坐标连续变化，无丢点 |
+| T-04 按下/抬起 | ✅ 通过 | `ABS_MT_TRACKING_ID` 按下给新 id，抬起报 -1 |
+| T-05 报点率 | ✅ 通过 | 10 s 连续滑动 Δ1469 次中断 → 146.9 Hz（目标 ≥100 Hz） |
+| 触摸→Qt/QML | ✅ 通过 | 点击控件后 QML `currentIndex` 4/3/2/1 切换（`wid` 115/135/155） |
+| K-01 单次按下 | ✅ 通过 | event1 上报 `KEY_1`(code 2) / `KEY_2`(code 3) value 1→0 |
+| K-02 长按 | ✅ 通过 | USER2 按住 3.36s / 3.57s 无连发，抬起后上报释放 |
+| K-03 去抖 | ✅ 通过 | evbug 两次 USER2 单按各仅一对 `Value 1→0`（相隔 160ms / 140ms） |
+| K-04 唤醒 | ✅ 通过 | `echo mem` suspend 7.266s，按 USER2 后 resume（335.645ms 完成） |
+| D-01 分辨率 | ✅ 正常 | 1024×600 QML 界面可见、可操作 |
+| D-02 背光调节 | ✅ 通过 | `max_brightness=8`；写 0 屏黑，2/4/6/8 递增，10 报 `Invalid argument` |
+| U-01 调试串口 | ✅ 正常 | `console=ttymxc0,115200` 控制台正常 |
+| U-02/U-03 RS485 | ✅ 通过 | 115200 与 460800 8N1 短报文双向正确 |
+| U-04 方向切换 | ✅ 通过 | 100 轮 B1..B100 / P1..P100（200 次切换）无丢包/串扰 |
+| U-05 长报文 | ✅ 通过 | 460800 下 4KB 双向 SHA256 一致 |
+| U-06 DMA 大批量 | ✅ 通过 | 1MiB 双向 SHA256 一致、EXTRA_LEN=0；CPU busy 38.83%→42.05%（+3.2pp） |
+| S-01 24h 老化 | ✅ 通过 | 连续运行 86400s 无 oops/panic、无重启 |
+
+### 触摸（GT911）
+
+- 单指点按/滑动：四向滑 X 14→1009、Y 12→590，1024×600 全屏量程、方向正确，无漂移。
+- 双指多点：`ABS_MT_SLOT` 0/1 两槽位、两个 tracking id 独立上报（MT-B）；`ABS_MT_TRACKING_ID` 按下给新 id、抬起 -1。
+- 滑动连续无丢点；10 s 连续滑动 1469 次中断 → **146.9 Hz**（≥100 Hz 目标）。
+- 点击 Qt/QML 界面控件，`currentIndex` 随点击切换（4/3/2/1），界面响应正常。
+
+### 按键（gpio-keys）
+
+- USER1 → `KEY_1`（code 2），USER2 → `KEY_2`（code 3）；单按各一对 `value 1→0`。
+- 长按 3.36s / 3.57s 期间无连发事件，抬起正常释放（未开 EV_REP，符合预期）。
+- 边沿抖动经 `delayed_work` 20 ms 去抖 + `last_state` 去重；evbug 验证两次单按各仅一对干净脉冲。
+- 休眠唤醒：`echo mem > /sys/power/state` 后 suspend 7.266s，按 USER2 触发事件并 resume（335.645 ms 完成）。
+
+### 显示 / 背光 / 调试串口
+
+- 显示：1024×600 QML 界面正常显示、可操作。
+- 背光：`/sys/class/backlight/backlight/brightness` 0~8 共 9 级；写 0 背光灭（屏黑），2/4/6/8 亮度递增，10 报 `Invalid argument`（超出 max_brightness，符合预期）。
+- 调试串口：UART1 `console=ttymxc0,115200` 正常输出、可交互；UART3 为 `/dev/ttymxc2`。
 
 
 ### 24h 连续老化（S-01）
