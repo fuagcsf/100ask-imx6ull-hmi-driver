@@ -110,7 +110,7 @@ cat /proc/bus/input/devices
 
 `event1` = hmi-gpio-keys，`event2` = gt9xx_hmi；`ttymxc0` / `ttymxc2` / `ttymxc5` = UART1 / UART3 / UART6。
 
-### 测试结果汇总（2026-12-25）
+### 测试结果汇总
 
 | 用例 | 结果 | 实测要点 |
 |------|------|----------|
@@ -156,7 +156,7 @@ cat /proc/bus/input/devices
 
 ### 24h 连续老化（S-01）
 
-2026-12-22 20:38 ～ 2026-12-23 20:41 在 100ask i.MX6ULL 板上运行 `tests/soak_24h.sh`（每 60s 采样，日志 `/root/hmi_soak.log`）：
+在 100ask i.MX6ULL 板上运行 `tests/soak_24h.sh`（每 60s 采样，日志 `/root/hmi_soak.log`）：
 
 | 项目 | 数据 |
 |------|------|
@@ -167,12 +167,12 @@ cat /proc/bus/input/devices
 
 说明：本次是持续通电 + 正常触摸/按键操作 + 用户态每分钟监测。板端 RTC 未设置，日志日期显示 1970，判读以 uptime/elapsed 为准。
 
-### 串口 / RS485（U-02～U-06，2026-12-24 ~ 2026-12-25）
+### 串口 / RS485（U-02～U-06）
 
 - 4.9.88 的 imx.c 不解析 `rs485-*`，且缺 `uart-has-rtscts` 会被 `imx_rs485_config()` 清 `SER_RS485_ENABLED`（原配置 `TIOCGRS485` 读回 `flags=0x12 ENABLED=0`）。
 - 修正：`&uart3` 加 `rts-gpio = <&gpio5 0 GPIO_ACTIVE_LOW>;`、`uart-has-rtscts;`、`rs485-rts-delay = <0 0>;`，删除 `rs485-rts-active-high`；`imx_uart_dma.c` probe 中读 `linux,rs485-enabled-at-boot-time` 置 `SER_RS485_ENABLED`（`imx_uart_dma.c:2206-2208`）。
 - 实测：115200 与 460800 8N1 短报文双向通过（U-02/U-03 ✅）。板 `/dev/ttymxc2` ↔ PC 端 USB-RS485 + COMDBG v1.1；PC→板需先 `stty -F /dev/ttymxc2 460800 raw -echo -crtscts`，因为默认 tty canonical 行缓冲要等换行，而 COMDBG 的 String 发送不自动补 `\n`（不是驱动问题）。
-- **2026-12-25 补测（FINAL）**：
+- **补测（FINAL）**：
   - **U-04 方向切换 ✅**：100 轮 B1..B100 / P1..P100（200 次方向切换），PC `U04_PC_OK=100`、板 `U04 PASS 100/100 rounds`。
   - **U-05 460800 长报文 ✅**：4 KB 双向 SHA256 一致（板→PC `338f4068…304e`；PC→板 0..255×16 图样 `c8f5d034…f193`）。
   - **U-06 DMA ✅**：首测发现 DMA 大批量数据错乱（板→PC 多 672 B、约每 4096 B 重复一段；PC→板只收 579629 B）。按上游 v4.14.200 与 514ab34dbad6 / 186654149264 修复 TX DMA：删除 `tsk_dma_tx` workqueue，`imx_transmit_buffer()` DMA 期间不再 PIO 双写、直接调 `imx_dma_tx()`；DMA 下 `imx_start_tx()` 不使能 `UCR4_TCEN`，`dma_tx_callback()` 续传或在发完时置 TCEN。修复后 U06A 板→PC 1 MiB SHA `95eeb855…cc8c64c` == PC 收、EXTRA_LEN=0；U06B PC→板 1 MiB SHA `fbbab289…7fab7c83` == 板收、EXTRA_LEN=0。
